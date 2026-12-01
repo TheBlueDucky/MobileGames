@@ -1,0 +1,16 @@
+{
+  "name": "Bus Brawl",
+  "short_name": "Bus Brawl",
+  "description": "Ten mini-games on one phone for 2 to 8 friends.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffd21f",
+  "theme_color": "#ffd21f",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
