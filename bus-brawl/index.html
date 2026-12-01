@@ -211,6 +211,22 @@ summary{font:18px Bungee,Impact,sans-serif;cursor:pointer}
 .ovl{position:fixed;inset:0;z-index:10;background:rgba(23,21,31,.6);display:grid;place-items:center;padding:16px;touch-action:none}
 .ovl .card{width:min(100%,380px);display:grid;gap:12px;padding:20px}
 .ovl h2{font-size:24px;margin:0}
+/* online: one phone per player */
+.zones.n1{grid-template:minmax(0,1fr)/minmax(0,1fr)}
+#app.online .zones{grid-template:minmax(0,1fr)/minmax(0,1fr)!important}
+#app.online .zone{display:none}
+#app.online .zone.mine{display:block;grid-area:1/1/2/2}
+#app.online .zin.flip{transform:none}
+.remote [data-host]{display:none!important}
+.grid{container-type:size}
+.tile{font-size:min(calc(100cqw / var(--cols) * .55),calc(100cqh / var(--rows) * .55))}
+.me{position:fixed;left:8px;bottom:calc(env(safe-area-inset-bottom,0px) + 8px);z-index:20;pointer-events:none;background:var(--pc);color:#fff;border:2px solid var(--ink);border-radius:99px;padding:2px 10px;font:800 13px Nunito,sans-serif}
+.code{font:clamp(52px,18vw,84px) Bungee,Impact,sans-serif;letter-spacing:.08em;text-align:center;line-height:1}
+.field{display:grid;gap:6px;font-weight:800;margin-bottom:12px}
+.field input{width:100%;height:50px;border:3px solid var(--ink);border-radius:12px;padding:0 12px;font:800 18px Nunito,system-ui,sans-serif;color:var(--ink);background:#fff}
+#jc{font:26px Bungee,Impact,sans-serif;letter-spacing:.2em;text-transform:uppercase}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.btn:disabled{opacity:.4}
 @media (prefers-reduced-motion:reduce){.bus,.pop,.confetti,.potato.wob{animation:none}}
 </style>
 </head>
@@ -244,6 +260,9 @@ const KIND = {
 let settings = LS.get('bb.settings', null) || { players: [{ name: '', c: 0 }, { name: '', c: 1 }, { name: '', c: 2 }], len: 15, sound: true };
 let match = null;
 let run = null;
+let screen = 'home';
+const NET = { role: null, peer: null, code: '', conns: [], conn: null, me: -1, myName: '', view: '', cvAt: 0, cvLast: '', lastCv: null };
+const online = () => !!(match && match.online && NET.role === 'host');
 
 /* ---------- sound, buzz, wake lock ---------- */
 let ac = null;
@@ -256,6 +275,7 @@ function audio() {
   return ac;
 }
 function tone(f = 440, d = .12, type = 'square', vol = .07, when = 0) {
+  if (online()) netSend({ t: 'tone', a: [f, d, type, vol, when] });
   const a = audio(); if (!a) return;
   const t = a.currentTime + when, o = a.createOscillator(), g = a.createGain();
   o.type = type; o.frequency.setValueAtTime(f, t);
@@ -271,6 +291,7 @@ const sfx = {
   count() { tone(520, .09, 'square', .06); },
   win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, .2, 'square', .07, i * .12)); },
   boom() {
+    if (online()) netSend({ t: 'boom' });
     const a = audio(); if (!a) return;
     const len = a.sampleRate * .8, b = a.createBuffer(1, len, a.sampleRate), d = b.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 2;
@@ -282,7 +303,7 @@ const sfx = {
 function buzz(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) {} }
 let wl = null;
 async function wake() { try { if ('wakeLock' in navigator && !wl) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); } } catch (e) {} }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && match) wake(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (match || NET.role)) wake(); });
 
 /* ---------- run context: every timer a game makes dies with it ---------- */
 function makeRun() {
@@ -355,8 +376,8 @@ function rankPoints(parts, scores, hi = true) {
 function zones(parts) {
   const n = parts.length;
   const flip = k => (n === 2 && k === 0) || (n === 3 && k === 0) || (n === 4 && k < 2);
-  app.className = 'full';
-  app.innerHTML = `<div class="zones n${n}">${parts.map((p, k) => `<div class="zone" style="--pc:${col(p)}"><div class="zin${flip(k) ? ' flip' : ''}"><div class="zname"><span>${esc(nm(p))}</span><span class="tag"></span></div><div class="zbody"></div><div class="zov"></div></div></div>`).join('')}</div>`;
+  app.className = 'full' + (match.online ? ' online' : '');
+  app.innerHTML = `<div class="zones n${n}">${parts.map((p, k) => `<div class="zone${match.online && p === 0 ? ' mine' : ''}" data-p="${p}" style="--pc:${col(p)}"><div class="zin${flip(k) ? ' flip' : ''}"><div class="zname"><span>${esc(nm(p))}</span><span class="tag"></span></div><div class="zbody"></div><div class="zov"></div></div></div>`).join('')}</div>`;
   pauseButton();
   return [...app.querySelectorAll('.zone')].map((el, k) => ({ el, k, p: parts[k], body: el.querySelector('.zbody'), ov: el.querySelector('.zov'), tag: el.querySelector('.tag') }));
 }
@@ -375,7 +396,7 @@ function flash(r, z, txt, ms) { z.ov.textContent = txt; r.after(ms, () => { if (
 
 function pauseButton() {
   const b = document.createElement('button');
-  b.className = 'pz'; b.textContent = 'II'; b.setAttribute('aria-label', 'Hold for menu');
+  b.className = 'pz'; b.dataset.host = '1'; b.textContent = 'II'; b.setAttribute('aria-label', 'Hold for menu');
   let t = 0;
   b.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); b.classList.add('hold'); t = setTimeout(() => { b.classList.remove('hold'); pauseMenu(); }, 600); });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => { clearTimeout(t); b.classList.remove('hold'); }));
@@ -383,14 +404,14 @@ function pauseButton() {
 }
 function passShell(title, sub, stretch) {
   app.className = 'full pass';
-  app.innerHTML = `<div class="pbar"><button class="mbtn" id="mb" aria-label="Menu">II</button><div class="pt"><b>${esc(title)}</b><span id="psub">${esc(sub)}</span></div></div><div class="pmain${stretch ? ' stretch' : ''}" id="pm"></div>`;
+  app.innerHTML = `<div class="pbar"><button class="mbtn" id="mb" data-host="1" aria-label="Menu">II</button><div class="pt"><b>${esc(title)}</b><span id="psub">${esc(sub)}</span></div></div><div class="pmain${stretch ? ' stretch' : ''}" id="pm"></div>`;
   $('#mb').onclick = pauseMenu;
   return $('#pm');
 }
 function pauseMenu() {
   if ($('.ovl')) return;
   const o = document.createElement('div');
-  o.className = 'ovl';
+  o.className = 'ovl'; o.dataset.host = '1';
   o.innerHTML = `<div class="card"><h2>Paused-ish</h2><p class="hint">The clock keeps ticking in some games.</p>
     <button class="btn go" data-a="back">Keep playing</button>
     <button class="btn alt" data-a="skip">Skip this stop</button>
@@ -582,7 +603,7 @@ const GAMES = [
       let over = false, live = false;
       zs.forEach(z => {
         sc[z.p] = 0; z.lvl = 0;
-        z.body.innerHTML = `<div class="sc"><b>0</b> / ${T}</div><div class="grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr))"></div>`;
+        z.body.innerHTML = `<div class="sc"><b>0</b> / ${T}</div><div class="grid" style="--cols:${cols};--rows:${rows};grid-template-columns:repeat(${cols},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr))"></div>`;
         z.score = z.body.querySelector('.sc b'); z.grid = z.body.querySelector('.grid');
       });
       function deal(z) {
@@ -590,8 +611,6 @@ const GAMES = [
         if (Math.random() < .5) [a, b] = [b, a];
         z.odd = ri(0, cols * rows - 1);
         z.grid.innerHTML = Array.from({ length: cols * rows }, (_, i) => `<div class="tile" data-i="${i}">${i === z.odd ? b : a}</div>`).join('');
-        const fs = Math.min(z.grid.clientWidth / cols, z.grid.clientHeight / rows) * .58;
-        z.grid.style.fontSize = Math.max(18, fs) + 'px';
       }
       onZoneTap(zs, (z, e) => {
         if (over || !live || (lock[z.k] || 0) > now()) return;
@@ -644,7 +663,7 @@ const GAMES = [
             err < .3 ? sfx.good() : sfx.tap();
             $('#vh').innerHTML = `<span class="verdict">${v}</span><br>Off by ${err.toFixed(2)} s`;
             const last = idx === order.length - 1;
-            orb.outerHTML = `<button class="btn big go" id="nx">${last ? 'See results' : 'Pass to ' + esc(nm(order[idx + 1]))}</button>`;
+            orb.outerHTML = `<button class="btn big go" id="nx">${last ? 'See results' : passTo(order[idx + 1])}</button>`;
             $('#nx').onclick = () => {
               if (last) ctx.done({ scores: Object.fromEntries(order.map(q => [q, res[q].err])), hi: false, detail: Object.fromEntries(order.map(q => [q, `${res[q].s.toFixed(2)} s · off ${res[q].err.toFixed(2)}`])) });
               else { idx++; turn(); }
@@ -686,7 +705,7 @@ const GAMES = [
             res[p] = best;
             ms.innerHTML = `<span class="verdict">${best ? 'Made it to ' + best : 'Oops!'}</span>`;
             const last = idx === order.length - 1;
-            pm.insertAdjacentHTML('beforeend', `<button class="btn big go" id="nx">${last ? 'See results' : 'Pass to ' + esc(nm(order[idx + 1]))}</button>`);
+            pm.insertAdjacentHTML('beforeend', `<button class="btn big go" id="nx">${last ? 'See results' : passTo(order[idx + 1])}</button>`);
             $('#nx').onclick = () => {
               if (last) ctx.done({ scores: res, detail: Object.fromEntries(order.map(q => [q, `${res[q]} in a row`])) });
               else { idx++; turn(); }
@@ -743,7 +762,7 @@ const GAMES = [
             if (f > 0) return;
             res[p] = score; sfx.win();
             const last = idx === order.length - 1;
-            pm.innerHTML = `<div class="who" style="--pc:${col(p)}">${esc(nm(p))}</div><div class="clock">${score}</div><p class="lead">correct answer${score === 1 ? '' : 's'}</p><button class="btn big go" id="nx">${last ? 'See results' : 'Pass to ' + esc(nm(order[idx + 1]))}</button>`;
+            pm.innerHTML = `<div class="who" style="--pc:${col(p)}">${esc(nm(p))}</div><div class="clock">${score}</div><p class="lead">correct answer${score === 1 ? '' : 's'}</p><button class="btn big go" id="nx">${last ? 'See results' : passTo(order[idx + 1])}</button>`;
             $('#nx').onclick = () => {
               if (last) ctx.done({ scores: res, detail: Object.fromEntries(order.map(q2 => [q2, `${res[q2]} correct`])) });
               else { idx++; turn(); }
@@ -768,7 +787,7 @@ const GAMES = [
       function ready() {
         app.classList.remove('boomed');
         $('#psub').textContent = `Fuse ${fuse + 1} of ${FUSES}`;
-        pm.innerHTML = `<p class="catl">Category</p><div class="cat">${esc(cats[fuse])}</div><div class="who" style="--pc:${col(parts[holder])}">${esc(nm(parts[holder]))}</div><p class="lead">starts. Say one, pass the phone left.</p><button class="btn big go" id="lit">Light the fuse</button>`;
+        pm.innerHTML = `<p class="catl">Category</p><div class="cat">${esc(cats[fuse])}</div><div class="who" style="--pc:${col(parts[holder])}">${esc(nm(parts[holder]))}</div><p class="lead">starts. ${match.online ? 'Say one, then hit Pass.' : 'Say one, pass the phone left.'}</p><button class="btn big go" id="lit">Light the fuse</button>`;
         $('#lit').onclick = live;
       }
       function live() {
@@ -816,11 +835,11 @@ const GAMES = [
       let wi = 0, st = 'pre';
       const pm = passShell('Doodle Dash', `${nm(drawer)} draws`, true);
       pm.classList.remove('stretch');
-      pm.innerHTML = `<div class="who" style="--pc:${col(drawer)}">${esc(nm(drawer))}</div><p class="lead">Take the phone. Others, no peeking at the screen. Guess from the drawing out loud.</p><p class="hint">You have ${DUR} seconds. Hold the black bar to see your word.</p><button class="btn big go" id="st">Start drawing</button>`;
+      pm.innerHTML = `<div class="who" style="--pc:${col(drawer)}">${esc(nm(drawer))}</div><p class="lead">${match.online ? 'Only you will see the word. Draw on your phone; everyone else guesses out loud.' : 'Take the phone. Others, no peeking at the screen. Guess from the drawing out loud.'}</p><p class="hint">You have ${DUR} seconds. Hold the black bar to see your word.</p><button class="btn big go" id="st">Start drawing</button>`;
       $('#st').onclick = start;
       function start() {
         pm.classList.add('stretch');
-        pm.innerHTML = `<div class="dtop"><button class="peek" id="pk">Hold to see word</button><div class="dtime" id="dt">${DUR}</div></div><div class="cv" id="box"><canvas id="cv"></canvas></div><div class="dtools"><div class="sws">${['#17151f', '#f03a3a', '#2f6bff', '#12a65a'].map((c, i) => `<button class="sw${i ? '' : ' on'}" style="--c:${c}" data-c="${c}" aria-label="Pen colour"></button>`).join('')}</div><div class="dact"><button class="btn alt sm" id="clr">Clear</button><button class="btn alt sm" id="skp">Skip</button><button class="btn go sm" id="got">Got it!</button></div></div>`;
+        pm.innerHTML = `<div class="dtop"><button class="peek" id="pk" data-only="${drawer}">Hold to see word</button><div class="dtime" id="dt">${DUR}</div></div><div class="cv" id="box"><canvas id="cv"></canvas></div><div class="dtools"><div class="sws">${['#17151f', '#f03a3a', '#2f6bff', '#12a65a'].map((c, i) => `<button class="sw${i ? '' : ' on'}" style="--c:${c}" data-c="${c}" aria-label="Pen colour"></button>`).join('')}</div><div class="dact"><button class="btn alt sm" id="clr">Clear</button><button class="btn alt sm" id="skp">Skip</button><button class="btn go sm" id="got">Got it!</button></div></div>`;
         st = 'draw';
         const pk = $('#pk'), box = $('#box'), cv = $('#cv'), g = cv.getContext('2d');
         const dpr = Math.min(2, window.devicePixelRatio || 1), W = box.clientWidth, H = box.clientHeight;
@@ -842,7 +861,7 @@ const GAMES = [
         });
         ['pointerup', 'pointercancel'].forEach(ev => cv.addEventListener(ev, e => { if (e.pointerId === pid) pid = null; }));
         pm.querySelectorAll('.sw').forEach(b => b.onclick = () => { pen = b.dataset.c; pm.querySelectorAll('.sw').forEach(x => x.classList.toggle('on', x === b)); });
-        const showWord = on => { pk.classList.toggle('on', on); pk.textContent = on ? words[wi] : 'Hold to see word'; };
+        const showWord = on => { pk.classList.toggle('on', on); if (on) { pk.dataset.secret = words[wi]; pk.textContent = match.online && drawer !== 0 ? nm(drawer) + ' is peeking' : words[wi]; } else { delete pk.dataset.secret; pk.textContent = 'Hold to see word'; } };
         pk.addEventListener('pointerdown', e => { e.preventDefault(); showWord(true); });
         ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => pk.addEventListener(ev, () => showWord(false)));
         $('#clr').onclick = clear;
@@ -880,10 +899,11 @@ const GAMES = [
     }
   }
 ];
+const passTo = p => (match.online ? 'Next up: ' : 'Pass to ') + esc(nm(p));
 const gameById = id => GAMES.find(g => g.id === id);
 
 /* ---------- match flow ---------- */
-function save() { if (match) LS.set('bb.match', match); }
+function save() { if (match && !match.online) LS.set('bb.match', match); }
 function saveSettings() { LS.set('bb.settings', settings); }
 
 function nextGameId() {
@@ -896,7 +916,7 @@ function chooseCur() {
   const g = gameById(nextGameId());
   const all = match.players.map((_, i) => i);
   const cur = { id: g.id, parts: all };
-  if (g.kind === 'split' && all.length > 4) {
+  if (g.kind === 'split' && all.length > 4 && !match.online) {
     cur.parts = shuffle(all).sort((a, b) => match.players[a].split - match.players[b].split).slice(0, 4).sort((a, b) => a - b);
   }
   if (g.id === 'doodle') cur.drawer = shuffle(all).sort((a, b) => match.players[a].drew - match.players[b].drew)[0];
@@ -904,6 +924,7 @@ function chooseCur() {
 }
 
 function startMatch() {
+  if (NET.role === 'host' && match && match.online) return startOnline();
   settings.players.forEach((p, i) => { p.name = (p.name || '').trim(); });
   saveSettings();
   match = {
@@ -920,6 +941,7 @@ function intro() {
   if (!match.cur) chooseCur();
   save();
   const g = gameById(match.cur.id), k = KIND[g.kind], final = match.round === match.len - 1;
+  screen = 'match';
   app.className = 'page';
   app.innerHTML = `${route()}
   ${final ? '<div class="final">Final stop · double points</div>' : ''}
@@ -933,7 +955,7 @@ function intro() {
     ${match.cur.parts.length < match.players.length ? '<p class="hint" style="margin-top:10px">Faded players sit this one out. They will be first in next time.</p>' : ''}
   </section>
   <div class="btnrow"><button class="btn big go" id="go">Let's go</button><button class="btn big alt" id="sk" aria-label="Pick a different game">Skip</button></div>
-  <button class="link" id="mn">Back to menu</button>`;
+  <button class="link" id="mn" data-host="1">Back to menu</button>`;
   $('#go').onclick = () => { audio(); wake(); play(); };
   $('#sk').onclick = () => { match.cur = null; intro(); };
   $('#mn').onclick = home;
@@ -943,6 +965,7 @@ function intro() {
 function play() {
   killRun();
   run = makeRun();
+  screen = 'game';
   const g = gameById(match.cur.id);
   const ctx = { r: run, parts: match.cur.parts.slice(), cur: match.cur, done: finish };
   try { g.play(ctx); } catch (e) { console.error(e); intro(); }
@@ -972,6 +995,7 @@ function standings() {
 }
 
 function results(g, rows, mult) {
+  screen = 'match';
   app.className = 'page';
   const done = match.round >= match.len;
   app.innerHTML = `${route()}
@@ -980,7 +1004,7 @@ function results(g, rows, mult) {
   </div></section>
   <section class="card pad"><h2>Standings</h2><div class="res">${standings()}</div></section>
   <button class="btn big go wide" id="nx">${done ? 'Final results' : 'Next stop'}</button>
-  <button class="link" id="mn">Back to menu</button>`;
+  <button class="link" id="mn" data-host="1">Back to menu</button>`;
   $('#nx').onclick = () => done ? finale() : intro();
   $('#mn').onclick = home;
   window.scrollTo(0, 0);
@@ -993,12 +1017,13 @@ function finale() {
   const place = p => ps.filter(q => q.score > p.score).length;
   const podium = [ps[1], ps[0], ps[2]].map((p, k) => p ? `<div class="pod" style="--pc:${COLORS[p.c]}"><span class="nm">${esc(p.name)}</span><span class="sc">${p.score}</span><div class="blk" style="height:${[92, 130, 68][k]}px">${place(p) + 1}</div></div>` : '<div></div>').join('');
   const winners = ps.filter(p => p.score === ps[0].score);
+  screen = 'match';
   app.className = 'page';
   app.innerHTML = `<div class="sign"><span class="num">${match.len}</span><h1>Terminus</h1></div>
   <section class="card pad"><h2 style="font-size:clamp(26px,8vw,38px)">${winners.length > 1 ? 'A tie at the top!' : esc(winners[0].name) + ' wins!'}</h2><div class="podium">${podium}</div></section>
   ${ps.length > 3 ? `<section class="card pad"><h2>Everyone else</h2><div class="res">${ps.slice(3).map(p => `<div class="rrow" style="--pc:${COLORS[p.c]}"><i></i><div>${esc(p.name)}</div><span class="pts">${p.score}</span></div>`).join('')}</div></section>` : ''}
   <button class="btn big go wide" id="again">Rematch</button>
-  <button class="btn alt wide" id="mn">Change passengers</button>
+  <button class="btn alt wide" id="mn" data-host="1">Change passengers</button>
   <div class="confetti">${Array.from({ length: 46 }, () => `<i style="left:${rnd(0, 100).toFixed(1)}%;background:${pick(COLORS)};animation-duration:${rnd(2.2, 4.5).toFixed(2)}s;animation-delay:${rnd(0, 1.2).toFixed(2)}s"></i>`).join('')}</div>`;
   sfx.win();
   $('#again').onclick = startMatch;
@@ -1010,6 +1035,8 @@ function finale() {
 function home() {
   killRun();
   const saved = LS.get('bb.match', null);
+  screen = 'home';
+  if (NET.role === 'remote') netReset();
   app.className = 'page';
   app.innerHTML = `<div class="sign"><span class="num">7</span><h1>Bus Brawl</h1></div>
   <p class="sub">Ten mini-games on one phone for 2 to 8 friends. Every game is a stop; most points at the end of the line wins.</p>
@@ -1019,6 +1046,9 @@ function home() {
   <section class="card pad"><h2>Trip length</h2><div class="seg" id="len">${LENGTHS.map(l => `<button data-n="${l.n}" class="${settings.len === l.n ? 'on' : ''}"><b>${l.l}</b><span>${l.n} stops · ${l.t}</span></button>`).join('')}</div>
   <label class="row"><input type="checkbox" id="snd" ${settings.sound ? 'checked' : ''}> Sound effects</label></section>
   <button class="btn big go wide" id="go">Start the trip</button>
+  <section class="card pad"><h2>Separate phones</h2><p class="hint" style="margin-bottom:12px">Everyone plays on their own phone. Needs internet to connect; first passenger is your name.</p>
+  ${match && match.online && NET.role === 'host' && match.round < match.len ? '<button class="btn alt wide" id="back" style="margin-bottom:10px">Back to the online trip</button>' : ''}
+  <div class="duo"><button class="btn" id="host">Host a room</button><button class="btn alt" id="join">Join a room</button></div></section>
   <details class="card pad"><summary>The ten stops</summary><ul class="glist">${GAMES.map(g => `<li><span class="kind ${KIND[g.kind][0]}">${KIND[g.kind][1]}</span><b>${g.name}</b><span>${esc(g.blurb)}</span></li>`).join('')}</ul></details>
   <p class="tiny">Works offline once loaded. Add it to your home screen for full screen play.</p>`;
   const plist = $('#plist');
@@ -1048,10 +1078,293 @@ function home() {
   };
   $('#len').onclick = e => { const b = e.target.closest('button'); if (!b) return; settings.len = +b.dataset.n; saveSettings(); $('#len').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); };
   $('#snd').onchange = e => { settings.sound = e.target.checked; saveSettings(); if (settings.sound) sfx.good(); };
-  $('#go').onclick = startMatch;
+  $('#go').onclick = () => { match = null; startMatch(); };
+  $('#host').onclick = hostRoom;
+  $('#join').onclick = joinScreen;
+  if ($('#back')) $('#back').onclick = intro;
   if ($('#resume')) $('#resume').onclick = () => { match = saved; wake(); audio(); intro(); };
   window.scrollTo(0, 0);
 }
+
+/* ---------- online: peer-to-peer between phones ----------
+   The host phone runs the game. Every other phone is a live mirror of its
+   own player's screen (its zone in face-offs, the shared screen otherwise)
+   and sends its taps back to the host. */
+const ROOM = 'busbrawl-';
+function peerOpts() {
+  const o = { debug: 0 };
+  const q = new URLSearchParams(location.search).get('peer');
+  if (q) { const [h, pt] = q.split(':'); Object.assign(o, { host: h, port: +pt || 9000, path: '/', secure: false }); }
+  return o;
+}
+function loadPeer() {
+  if (window.Peer) return Promise.resolve();
+  const add = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { s.remove(); no(); }; document.head.appendChild(s); });
+  return add('peerjs.min.js').catch(() => add('https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js'));
+}
+function netReset() {
+  try { if (NET.peer) NET.peer.destroy(); } catch (e) {}
+  Object.assign(NET, { role: null, peer: null, code: '', conns: [], conn: null, me: -1, view: '', cvLast: '', lastCv: null });
+  const b = $('#mebadge'); if (b) b.remove();
+  const o = $('#rovl'); if (o) o.remove();
+}
+function netSend(m) { NET.conns.forEach(c => { if (c.conn.open && c.name) try { c.conn.send(m); } catch (e) {} }); }
+function netMsg(title, msg, retry) {
+  screen = 'net';
+  app.className = 'page';
+  app.innerHTML = `<div class="sign"><span class="num">7</span><h1>${esc(title)}</h1></div><section class="card pad"><p class="lead">${esc(msg)}</p></section>${retry ? '<button class="btn big go wide" id="rt">Try again</button>' : ''}<button class="btn alt wide" id="hm">Back to menu</button>`;
+  if (retry) $('#rt').onclick = retry;
+  $('#hm').onclick = () => { netReset(); home(); };
+}
+const NOP2P = 'Your browser blocked the connection. Open Bus Brawl from its own web address (like GitHub Pages) rather than inside a preview, and make sure you have internet.';
+const hostName = () => (settings.players[0] && settings.players[0].name || '').trim() || 'Host';
+
+async function hostRoom() {
+  if (NET.role === 'host' && NET.peer && !NET.peer.destroyed) return lobby();
+  netReset();
+  if (!window.RTCPeerConnection) return netMsg('No connection', NOP2P);
+  netMsg('Opening…', 'Opening a room.');
+  try { await loadPeer(); } catch (e) { return netMsg('No connection', 'Could not load the connection code. Are you online?', hostRoom); }
+  const code = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[ri(0, 23)]).join('');
+  let peer;
+  try { peer = new Peer(ROOM + code, peerOpts()); } catch (e) { return netMsg('No connection', NOP2P); }
+  Object.assign(NET, { role: 'host', peer, code, conns: [] });
+  const fail = setTimeout(() => { if (screen === 'net' && NET.peer === peer) { netReset(); netMsg('No connection', 'Could not reach the matchmaking server. ' + NOP2P, hostRoom); } }, 12000);
+  peer.on('open', () => { clearTimeout(fail); lobby(); });
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id') { netReset(); hostRoom(); return; }
+    if (screen === 'net' || screen === 'lobby') { clearTimeout(fail); netReset(); netMsg('No connection', 'Connection problem (' + e.type + '). ' + NOP2P, hostRoom); }
+  });
+  peer.on('disconnected', () => { try { if (!peer.destroyed) peer.reconnect(); } catch (e) {} });
+  peer.on('connection', conn => {
+    const c = { conn, name: '', i: -1, last: '' };
+    NET.conns.push(c);
+    conn.on('data', d => onHostData(c, d));
+    conn.on('close', () => { NET.conns = NET.conns.filter(x => x !== c); lobbyRefresh(); });
+    conn.on('error', () => {});
+  });
+}
+function lobbyNames() { return [hostName(), ...NET.conns.filter(c => c.name && c.conn.open).map(c => c.name)]; }
+function onHostData(c, d) {
+  if (!d || typeof d !== 'object') return;
+  if (d.t === 'hello') {
+    let name = String(d.name || '').trim().slice(0, 12) || 'Player';
+    if (match && match.online && match.round < match.len) {
+      const idx = match.players.findIndex((p, i) => i > 0 && p.name === name && !NET.conns.some(x => x !== c && x.i === i && x.conn.open));
+      c.name = name; c.i = idx; c.last = '';
+      if (idx > 0) c.conn.send({ t: 'you', i: idx, name, color: col(idx) });
+    } else {
+      const taken = lobbyNames();
+      if (taken.length >= 8) { c.conn.send({ t: 'full' }); return; }
+      let n = name, k = 2; while (taken.includes(n)) n = name.slice(0, 10) + ' ' + k++;
+      c.name = n; c.i = -1;
+    }
+    lobbyRefresh(); flush();
+  } else if (d.t === 'ev' && c.i >= 0) applyRemote(c.i, d);
+}
+function lobby() {
+  killRun();
+  screen = 'lobby';
+  app.className = 'page';
+  app.innerHTML = `<div class="sign"><span class="num">7</span><h1>Room</h1></div>
+  <section class="card pad"><h2>Room code</h2><div class="code">${NET.code}</div><p class="hint" style="margin-top:10px">Friends open Bus Brawl, tap <b>Join a room</b> and type this code. This phone runs the game, so keep it open.</p></section>
+  <section class="card pad"><label class="field">Your name<input id="hn" maxlength="12" value="${esc(settings.players[0] ? settings.players[0].name : '')}" placeholder="Host" autocomplete="off"></label><h2>In the room</h2><div class="chips" id="lp"></div></section>
+  <section class="card pad"><h2>Trip length</h2><div class="seg" id="len">${LENGTHS.map(l => `<button data-n="${l.n}" class="${settings.len === l.n ? 'on' : ''}"><b>${l.l}</b><span>${l.n} stops · ${l.t}</span></button>`).join('')}</div></section>
+  <button class="btn big go wide" id="go">Start the trip</button>
+  <button class="link" id="mn">Close room</button>`;
+  $('#hn').oninput = e => { if (!settings.players[0]) settings.players[0] = { name: '', c: 0 }; settings.players[0].name = e.target.value; saveSettings(); lobbyRefresh(); };
+  $('#len').onclick = e => { const b = e.target.closest('button'); if (!b) return; settings.len = +b.dataset.n; saveSettings(); $('#len').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); };
+  $('#go').onclick = startOnline;
+  $('#mn').onclick = () => { netReset(); match = null; home(); };
+  lobbyRefresh();
+}
+function lobbyRefresh() {
+  if (screen === 'lobby' && $('#lp')) {
+    const names = lobbyNames();
+    $('#lp').innerHTML = names.map((n, i) => `<span class="chip" style="--pc:${COLORS[i % 8]}"><i></i>${esc(n)}</span>`).join('') + (names.length < 2 ? '<p class="hint">Waiting for friends to join…</p>' : '');
+    $('#go').disabled = names.length < 2;
+  }
+  flush();
+}
+function startOnline() {
+  const live = NET.conns.filter(c => c.name && c.conn.open);
+  if (!live.length) return lobby();
+  match = {
+    online: true,
+    players: [{ name: hostName(), c: 0 }, ...live.map((c, k) => ({ name: c.name, c: (k + 1) % 8 }))].map(p => Object.assign(p, { score: 0, split: 0, drew: 0 })),
+    len: settings.len, round: 0, bag: [], last: null, cur: null
+  };
+  live.forEach((c, k) => { c.i = k + 1; c.last = ''; c.conn.send({ t: 'you', i: k + 1, name: c.name, color: COLORS[(k + 1) % 8] }); });
+  wake(); audio(); intro();
+}
+function scrub(el, i) {
+  const x = el.cloneNode(true);
+  x.querySelectorAll('[data-only]').forEach(e => {
+    if (e.dataset.secret != null) e.textContent = e.dataset.only === String(i) ? e.dataset.secret : nm(+e.dataset.only) + ' is peeking';
+    e.removeAttribute('data-secret');
+  });
+  return x;
+}
+function viewFor(c) {
+  if (!match || !match.online || c.i < 0 || screen === 'home' || screen === 'lobby' || screen === 'net') {
+    return { t: 'lobby', code: NET.code, names: lobbyNames(), msg: c.i < 0 && match && match.online && match.round < match.len ? 'A trip is already running. You are in the next one.' : screen === 'lobby' ? 'Waiting for the host to start…' : 'The host is in the menu…' };
+  }
+  const z = app.querySelector(`.zone[data-p="${c.i}"]`);
+  if (z) {
+    const x = scrub(z, c.i); x.classList.remove('mine');
+    const zin = x.querySelector('.zin'); if (zin) zin.classList.remove('flip');
+    return { t: 'zone', html: x.outerHTML };
+  }
+  const ov = [...document.querySelectorAll('.ovl')].find(o => !o.dataset.host);
+  return { t: 'app', cls: app.className.replace('online', ''), html: scrub(app, c.i).innerHTML, ovl: ov ? scrub(ov, c.i).innerHTML : '' };
+}
+let flushT = 0;
+function flush() {
+  flushT = 0;
+  if (NET.role !== 'host') return;
+  NET.conns.forEach(c => {
+    if (!c.conn.open || !c.name) return;
+    const v = viewFor(c), s = JSON.stringify(v);
+    if (s !== c.last) { c.last = s; try { c.conn.send(v); } catch (e) {} }
+  });
+  const cv = online() && $('#cv');
+  if (cv && now() - NET.cvAt > 250) {
+    NET.cvAt = now();
+    const d = cv.toDataURL('image/jpeg', .6);
+    if (d !== NET.cvLast) { NET.cvLast = d; netSend({ t: 'cv', d }); }
+  }
+}
+new MutationObserver(() => { if (NET.role === 'host' && NET.conns.length && !flushT) flushT = setTimeout(flush, 40); })
+  .observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+
+function applyRemote(i, d) {
+  let root = d.r === 'z' ? app.querySelector(`.zone[data-p="${i}"]`) : d.r === 'o' ? [...document.querySelectorAll('.ovl')].find(o => !o.dataset.host) : app;
+  if (!root || !Array.isArray(d.p)) return;
+  let el = root;
+  for (const k of d.p) { el = el.children[k]; if (!el) return; }
+  if (el.closest('[data-host]')) return;
+  if (d.type === 'click') { if (typeof el.click === 'function') el.click(); else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); return; }
+  const b = el.getBoundingClientRect();
+  el.dispatchEvent(new PointerEvent(d.type, { bubbles: true, cancelable: true, composed: true, pointerId: 100 + i * 10 + (d.id % 10), pointerType: 'touch', isPrimary: true, clientX: b.left + (+d.fx || 0) * b.width, clientY: b.top + (+d.fy || 0) * b.height }));
+}
+
+/* remote side */
+function joinScreen() {
+  netReset();
+  screen = 'join';
+  app.className = 'page';
+  app.innerHTML = `<div class="sign"><span class="num">7</span><h1>Join</h1></div>
+  <section class="card pad"><label class="field">Room code<input id="jc" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="ABCD"></label>
+  <label class="field">Your name<input id="jn" maxlength="12" autocomplete="off" value="${esc(settings.players[0] ? settings.players[0].name : '')}" placeholder="Your name"></label>
+  <button class="btn big go wide" id="jg">Join</button></section>
+  <button class="link" id="mn">Back to menu</button>`;
+  $('#jg').onclick = () => {
+    const code = $('#jc').value.trim().toUpperCase(), name = $('#jn').value.trim();
+    if (code.length !== 4) { $('#jc').focus(); return; }
+    if (!name) { $('#jn').focus(); return; }
+    if (settings.players[0]) { settings.players[0].name = name; saveSettings(); }
+    audio(); wake(); joinRoom(code, name);
+  };
+  $('#mn').onclick = home;
+}
+async function joinRoom(code, name) {
+  netReset();
+  const again = () => joinRoom(code, name);
+  if (!window.RTCPeerConnection) return netMsg('No connection', NOP2P);
+  netMsg('Joining…', 'Looking for room ' + code + '.');
+  try { await loadPeer(); } catch (e) { return netMsg('No connection', 'Could not load the connection code. Are you online?', again); }
+  let peer;
+  try { peer = new Peer(peerOpts()); } catch (e) { return netMsg('No connection', NOP2P); }
+  Object.assign(NET, { role: 'remote', peer, code, myName: name });
+  let got = false;
+  const fail = setTimeout(() => { if (!got && NET.peer === peer) { netReset(); netMsg('No connection', 'Could not reach room ' + code + '. Check the code. ' + NOP2P, again); } }, 15000);
+  peer.on('open', () => {
+    const conn = peer.connect(ROOM + code, { reliable: true, serialization: 'json' });
+    NET.conn = conn;
+    conn.on('open', () => conn.send({ t: 'hello', name }));
+    conn.on('data', d => { got = true; clearTimeout(fail); onRemoteData(d); });
+    conn.on('close', () => { if (NET.peer === peer) { netReset(); netMsg('Disconnected', 'Lost the connection to the host.', again); } });
+  });
+  peer.on('error', e => {
+    if (NET.peer !== peer) return;
+    clearTimeout(fail);
+    netReset();
+    netMsg('No connection', e.type === 'peer-unavailable' ? 'No room with code ' + code + '. Check the code on the host\'s phone.' : 'Connection problem (' + e.type + '). ' + NOP2P, again);
+  });
+}
+function rSend(m) { try { if (NET.conn && NET.conn.open) NET.conn.send(m); } catch (e) {} }
+function paintCv() {
+  const cv = $('#cv'); if (!cv || !NET.lastCv) return;
+  const g = cv.getContext('2d'); g.drawImage(NET.lastCv, 0, 0, cv.width, cv.height);
+}
+function onRemoteData(d) {
+  if (!d || typeof d !== 'object') return;
+  if (d.t === 'you') { NET.me = d.i; NET.myName = d.name; NET.myColor = d.color; return; }
+  if (d.t === 'tone') { tone(...d.a); return; }
+  if (d.t === 'boom') { sfx.boom(); buzz([200, 80, 300]); return; }
+  if (d.t === 'full') { netReset(); netMsg('Room full', 'That room already has 8 players.'); return; }
+  if (d.t === 'cv') { const im = new Image(); im.onload = () => { NET.lastCv = im; paintCv(); }; im.src = d.d; return; }
+  let ov = $('#rovl');
+  if (!ov) { ov = document.createElement('div'); ov.id = 'rovl'; ov.className = 'ovl'; document.body.appendChild(ov); }
+  NET.view = d.t;
+  screen = 'remote';
+  if (d.t === 'lobby') {
+    app.className = 'page remote';
+    app.innerHTML = `<div class="sign"><span class="num">7</span><h1>Room ${esc(d.code)}</h1></div><section class="card pad"><h2>In the room</h2><div class="chips">${d.names.map((n, i) => `<span class="chip" style="--pc:${COLORS[i % 8]}"><i></i>${esc(n)}</span>`).join('')}</div></section><p class="lead">${esc(d.msg)}</p><button class="btn alt wide" id="lv">Leave room</button>`;
+    $('#lv').onclick = () => { netReset(); home(); };
+  } else if (d.t === 'zone') {
+    app.className = 'full remote';
+    app.innerHTML = `<div class="zones n1">${d.html}</div>`;
+  } else if (d.t === 'app') {
+    app.className = d.cls + ' remote';
+    app.innerHTML = d.html;
+    paintCv();
+  }
+  ov.innerHTML = d.t === 'app' ? d.ovl : '';
+  ov.hidden = !ov.innerHTML;
+  let me = $('#mebadge');
+  if (NET.me > 0 && d.t !== 'lobby') {
+    if (!me) { me = document.createElement('div'); me.id = 'mebadge'; me.className = 'me'; document.body.appendChild(me); }
+    me.textContent = 'You: ' + NET.myName; me.style.setProperty('--pc', NET.myColor);
+  } else if (me) me.remove();
+}
+function rRoot(el) {
+  const ov = $('#rovl');
+  if (ov && ov.contains(el)) return ['o', ov];
+  if (NET.view === 'zone') { const z = app.querySelector('.zone'); return z && z.contains(el) ? ['z', z] : null; }
+  return app.contains(el) ? ['a', app] : null;
+}
+function rPath(el) {
+  const rr = rRoot(el); if (!rr) return null;
+  const p = [];
+  while (el && el !== rr[1]) { const par = el.parentElement; if (!par) return null; p.unshift([...par.children].indexOf(el)); el = par; }
+  return { r: rr[0], p, el: el === rr[1] ? null : el };
+}
+function rResolve(info) {
+  const root = info.r === 'o' ? $('#rovl') : info.r === 'z' ? app.querySelector('.zone') : app;
+  let el = root; for (const k of info.p) { el = el && el.children[k]; }
+  return el;
+}
+const rDown = {};
+['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click'].forEach(type => document.addEventListener(type, e => {
+  if (NET.role !== 'remote' || !NET.view || NET.view === 'lobby') return;
+  let info;
+  if (type === 'pointerdown') { info = rPath(e.target); if (!info) return; rDown[e.pointerId] = info; }
+  else if (type === 'pointermove') { info = rDown[e.pointerId]; if (!info) return; const t = rResolve(info); if (!t || t.tagName !== 'CANVAS') return; }
+  else if (type === 'click') { info = rPath(e.target); if (!info) return; }
+  else { info = rDown[e.pointerId]; delete rDown[e.pointerId]; if (!info) return; }
+  const el = rResolve(info) || e.target, b = el.getBoundingClientRect();
+  const fx = b.width ? (e.clientX - b.left) / b.width : .5, fy = b.height ? (e.clientY - b.top) / b.height : .5;
+  rSend({ t: 'ev', type, r: info.r, p: info.p, fx, fy, id: e.pointerId });
+  if (el.tagName === 'CANVAS' && (type === 'pointerdown' || type === 'pointermove')) {
+    const g = el.getContext('2d'), x = fx * el.width, y = fy * el.height, sw = app.querySelector('.sw.on');
+    g.strokeStyle = g.fillStyle = sw ? sw.dataset.c : '#17151f'; g.lineWidth = 5 * el.width / b.width; g.lineCap = 'round';
+    if (type === 'pointerdown') { g.beginPath(); g.arc(x, y, g.lineWidth / 2, 0, 7); g.fill(); }
+    else if (NET.lx != null) { g.beginPath(); g.moveTo(NET.lx, NET.ly); g.lineTo(x, y); g.stroke(); }
+    NET.lx = x; NET.ly = y;
+  }
+  if (type !== 'click') e.preventDefault();
+}, { capture: true, passive: false }));
 
 /* ---------- boot ---------- */
 const hot = window.claude && window.claude.hot;

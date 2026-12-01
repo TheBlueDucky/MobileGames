@@ -1,6 +1,6 @@
 // Offline cache: once the game has loaded with signal, it keeps working on the bus without it.
-const C = 'bus-brawl-v1';
-const FILES = ['./', 'index.html', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const C = 'bus-brawl-v2';
+const FILES = ['./', 'index.html', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'peerjs.min.js'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(C).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
